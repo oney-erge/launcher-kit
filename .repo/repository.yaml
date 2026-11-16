@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "repository": {"id": "oney-erge/launcher-kit", "owner": "oney-erge", "maintenance": "unclassified", "interfaces": ["template", "cli"]},
+  "capabilities": ["shared-tooling", "local-runtime"],
+  "components": [{"id": "template", "root": "template"}],
+  "environment": {"source": "README.md", "checkout": "sparse; expand paths needed for packaging"},
+  "checks": {"powershell-helpers": {"argv": ["powershell", "-NoProfile", "-File", "template/scripts/test-launcher-helpers.ps1"], "cwd": ".", "timeout_seconds": 120, "effects": "local-test-files"}},
+  "journeys": [{"id": "generate-and-update", "user_outcome": "Generate and update launch helpers while preserving consumer-owned files", "checks": ["powershell-helpers"], "additional_evidence_needed": ["Copier generation and update fixtures", "locally edited consumer conflict", "shell and Windows launch validation"]}],
+  "evidence": {"status": "not-collected-by-repoctl"}
+}

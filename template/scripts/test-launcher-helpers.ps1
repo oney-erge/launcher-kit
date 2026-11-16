@@ -29,8 +29,18 @@ Assert-That (($listed -join " ") -match "id-123") "a quiet probe returns stdout"
 Assert-That ($ErrorActionPreference -eq "Stop") "the caller's ErrorActionPreference is restored after a probe"
 
 # 3. An interrupted setup's .venv (no Python inside) is removed; a working one is never touched.
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ("launcher-helper-test-" + [Guid]::NewGuid().ToString("N"))
+$scratchParent = if ($env:LAUNCHER_TEST_SCRATCH_ROOT) { $env:LAUNCHER_TEST_SCRATCH_ROOT } else { Join-Path $env:LOCALAPPDATA "launcher-kit-test-scratch" }
+$scratchParent = [IO.Path]::GetFullPath($scratchParent).TrimEnd([IO.Path]::DirectorySeparatorChar)
+$userTemp = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Temp")).TrimEnd([IO.Path]::DirectorySeparatorChar)
+if ($scratchParent -eq $userTemp -or $scratchParent.StartsWith($userTemp + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+  throw "Launcher test scratch must be outside the Windows user Temp directory."
+}
+New-Item -ItemType Directory -Path $scratchParent -Force | Out-Null
+Assert-InstallDirectoryHasNoLinks $scratchParent
+$scratchParent = (Resolve-Path -LiteralPath $scratchParent).ProviderPath.TrimEnd([IO.Path]::DirectorySeparatorChar)
+$scratch = Join-Path $scratchParent ("launcher-helper-test-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $scratch | Out-Null
+$links = @()
 try {
   Initialize-Install -RepositoryRoot $scratch -ProductName "helper test"
 
@@ -45,7 +55,58 @@ try {
 
   Remove-IncompleteVenv (Join-Path $scratch "does-not-exist")
   Assert-That $true "a missing folder is a no-op"
+
+  Remove-Item -LiteralPath (Join-Path $scratch ".venv\Scripts\python.exe") -Force
+  Remove-IncompleteVenv $scratch
+  $outside = Join-Path $scratch "outside"
+  New-Item -ItemType Directory -Path $outside | Out-Null
+  Set-Content -LiteralPath (Join-Path $outside "keep.txt") -Value "keep"
+  $link = Join-Path $scratch ".venv"
+  New-Item -ItemType Junction -Path $link -Target $outside | Out-Null
+  $links += $link
+  $refused = $false
+  try { Remove-IncompleteVenv $scratch } catch { $refused = $_.Exception.Message -match 'link or junction' }
+  Assert-That $refused "a junction as .venv is refused"
+  Assert-That (Test-Path -LiteralPath (Join-Path $outside "keep.txt")) "junction target contents survive"
+  [IO.Directory]::Delete($link)
+  $links = @()
+
+  New-Item -ItemType Directory -Path $link | Out-Null
+  $nestedLink = Join-Path $link "nested"
+  New-Item -ItemType Junction -Path $nestedLink -Target $outside | Out-Null
+  $links += $nestedLink
+  $refused = $false
+  try { Remove-IncompleteVenv $scratch } catch { $refused = $_.Exception.Message -match 'link or junction' }
+  Assert-That $refused "a nested junction is refused"
+  Assert-That (Test-Path -LiteralPath (Join-Path $outside "keep.txt")) "nested junction target contents survive"
+  [IO.Directory]::Delete($nestedLink)
+  $links = @()
+
+  New-Item -ItemType Directory -Path (Join-Path $outside ".venv") | Out-Null
+  $rootLink = Join-Path $scratch "linked-repository"
+  New-Item -ItemType Junction -Path $rootLink -Target $outside | Out-Null
+  $links += $rootLink
+  $refused = $false
+  try { Remove-IncompleteVenv $rootLink } catch { $refused = $_.Exception.Message -match 'link or junction' }
+  Assert-That $refused "a linked repository root is refused"
+  Assert-That (Test-Path -LiteralPath (Join-Path $outside ".venv")) "environment through a linked root survives"
+  $refused = $false
+  try { Remove-IncompleteVenv ([IO.Path]::GetPathRoot($scratch)) } catch { $refused = $_.Exception.Message -match 'filesystem root' }
+  Assert-That $refused "filesystem root is refused"
 } finally {
-  Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+  foreach ($linkPath in $links) {
+    if (Test-Path -LiteralPath $linkPath) {
+      $item = Get-Item -LiteralPath $linkPath -Force
+      if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { throw "Unexpected test link replacement: $linkPath" }
+      [IO.Directory]::Delete($linkPath)
+    }
+  }
+  $resolvedScratch = (Resolve-Path -LiteralPath $scratch -ErrorAction Stop).ProviderPath
+  if (-not [string]::Equals($resolvedScratch, $scratch, [StringComparison]::OrdinalIgnoreCase) -or
+      -not $resolvedScratch.StartsWith($scratchParent + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing to clean unexpected test path: $resolvedScratch"
+  }
+  Assert-InstallDirectoryHasNoLinks $resolvedScratch
+  Remove-Item -LiteralPath $resolvedScratch -Recurse -Force
 }
 Write-Host "All launcher helper checks passed."

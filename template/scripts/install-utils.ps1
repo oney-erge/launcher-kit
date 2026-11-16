@@ -97,16 +97,55 @@ function Invoke-InstallNative {
   return [pscustomobject]@{ ExitCode = $exitCode; Output = $lines }
 }
 
+# Refuse to traverse links during cleanup. Check every component rather than resolving
+# only the final path, since a junction above it can redirect an apparently local path.
+function Assert-InstallDirectoryHasNoLinks {
+  param([string]$Path)
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  if (-not $item.PSIsContainer) { throw "Expected a directory: $Path" }
+  while ($null -ne $item) {
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw "Refusing cleanup through a link or junction: $($item.FullName)"
+    }
+    $item = $item.Parent
+  }
+}
+
 # An interrupted first setup can leave a .venv folder without a Python inside it, and uv refuses to
 # reuse or replace such a folder ("not a valid Python environment"), so every retry fails the same way.
 # Only a folder with no Python executable is removed; a working environment is never touched.
 function Remove-IncompleteVenv {
   param([string]$RepositoryRoot)
-  $venv = Join-Path $RepositoryRoot ".venv"
+  if ([string]::IsNullOrWhiteSpace($RepositoryRoot)) { throw "Repository root is required for environment repair." }
+  $root = [IO.Path]::GetFullPath($RepositoryRoot).TrimEnd([IO.Path]::DirectorySeparatorChar)
+  $driveRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($RepositoryRoot)).TrimEnd([IO.Path]::DirectorySeparatorChar)
+  if ($root -eq $driveRoot) { throw "Refusing environment cleanup at a filesystem root: $RepositoryRoot" }
+  $venv = Join-Path $root ".venv"
   if (-not (Test-Path -LiteralPath $venv)) { return }
   if (Test-Path -LiteralPath (Join-Path $venv "Scripts\python.exe")) { return }
+  Assert-InstallDirectoryHasNoLinks $root
+  Assert-InstallDirectoryHasNoLinks $venv
+  $resolvedRoot = (Resolve-Path -LiteralPath $root -ErrorAction Stop).ProviderPath.TrimEnd([IO.Path]::DirectorySeparatorChar)
+  $resolvedVenv = (Resolve-Path -LiteralPath $venv -ErrorAction Stop).ProviderPath
+  $expectedVenv = Join-Path $resolvedRoot ".venv"
+  if (-not [string]::Equals($resolvedVenv, $expectedVenv, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "Refusing environment cleanup outside the repository: $resolvedVenv"
+  }
+  # Inspect one directory at a time so enumeration does not follow a nested junction.
+  $pending = New-Object 'System.Collections.Generic.Stack[string]'
+  $pending.Push($resolvedVenv)
+  while ($pending.Count -gt 0) {
+    $directory = $pending.Pop()
+    foreach ($child in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop)) {
+      if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing environment cleanup containing a link or junction: $($child.FullName)"
+      }
+      if ($child.PSIsContainer) { $pending.Push($child.FullName) }
+    }
+  }
+  Assert-InstallDirectoryHasNoLinks $resolvedVenv
   Add-InstallLog "removing incomplete .venv left by an interrupted setup"
-  Remove-Item -LiteralPath $venv -Recurse -Force
+  Remove-Item -LiteralPath $resolvedVenv -Recurse -Force
 }
 
 function Invoke-NativeQuiet {

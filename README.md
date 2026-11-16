@@ -12,6 +12,13 @@ The launcher helpers shared by oney-erge projects, kept in one place with
 Each project keeps its own `run.bat`, `run.ps1`, `run.sh` and `run.command`,
 which dot-source these helpers.
 
+Interrupted Windows environment repair refuses to recursively delete an
+environment reached through, or containing, a link or junction. Move the
+repository to an ordinary directory or resolve the incomplete environment
+manually if that diagnostic appears. The PowerShell helper checks use a small
+scratch directory outside the Windows user Temp folder; set
+`LAUNCHER_TEST_SCRATCH_ROOT` to choose its parent.
+
 ## Use
 
 Add the helpers to a project (from its root):
