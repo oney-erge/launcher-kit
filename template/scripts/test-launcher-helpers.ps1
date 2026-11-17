@@ -44,6 +44,39 @@ $links = @()
 try {
   Initialize-Install -RepositoryRoot $scratch -ProductName "helper test"
 
+  # A log failure after the file is opened must release the handle and report
+  # the actual storage error instead of retrying against our own lock.
+  $originalLogFunction = ${function:Add-InstallLog}
+  $lockFailure = $null
+  $lockStillHeld = $false
+  $probe = $null
+  try {
+    function Add-InstallLog { throw (New-Object IO.IOException('synthetic log failure')) }
+    try { Enter-InstallLock -TimeoutSeconds 1 } catch { $lockFailure = $_.Exception.Message }
+    $lockStillHeld = $null -ne $script:InstallLock
+    try {
+      $probe = [IO.File]::Open((Join-Path $script:InstallState 'install.lock'),
+        [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch [IO.IOException] { $lockStillHeld = $true }
+  } finally {
+    if ($probe) { $probe.Dispose() }
+    if ($script:InstallLock) { $script:InstallLock.Dispose(); $script:InstallLock = $null }
+    Set-Item -Path function:Add-InstallLog -Value $originalLogFunction
+  }
+  Assert-That (-not $lockStillHeld) "failed lock setup releases its file handle"
+  Assert-That ($lockFailure -eq 'synthetic log failure') "lock setup reports the original log failure"
+
+  $competingHandle = [IO.File]::Open((Join-Path $script:InstallState 'install.lock'),
+    [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  $contended = $false
+  try { Enter-InstallLock -TimeoutSeconds 1 } catch { $contended = $_.Exception.Message -match 'Another .* installation' }
+  finally { $competingHandle.Dispose() }
+  Assert-That $contended "a genuinely held lock still reports contention"
+  Enter-InstallLock -TimeoutSeconds 2
+  Assert-That ($null -ne $script:InstallLock) "the lock can be acquired after contention clears"
+  Exit-InstallLock
+  Assert-That ($null -eq $script:InstallLock) "a successful lock can be released"
+
   New-Item -ItemType Directory -Path (Join-Path $scratch ".venv\Lib") -Force | Out-Null
   Remove-IncompleteVenv $scratch
   Assert-That (-not (Test-Path -LiteralPath (Join-Path $scratch ".venv"))) "a .venv without Python is removed"

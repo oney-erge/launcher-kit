@@ -18,6 +18,9 @@ repository to an ordinary directory or resolve the incomplete environment
 manually if that diagnostic appears. The PowerShell helper checks use a small
 scratch directory outside the Windows user Temp folder; set
 `LAUNCHER_TEST_SCRATCH_ROOT` to choose its parent.
+If Windows lock initialization or its log write fails after opening the lock
+file, the helper releases that handle and reports the original error. A lock
+held by another process still waits for the configured timeout.
 
 ## Use
 
