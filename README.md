@@ -39,7 +39,7 @@ uvx copier copy --defaults gh:oney-erge/launcher-kit .
 Pull in a newer version later:
 
 ```bash
-uvx copier update --defaults
+uvx copier update --defaults -a .copier-answers.launcher-kit.yml
 ```
 
 Copier records the template version in `.copier-answers.launcher-kit.yml`.
