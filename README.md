@@ -5,7 +5,7 @@ The launcher helpers shared by oney-erge projects, kept in one place with
 
 | File | Purpose |
 |---|---|
-| `scripts/install-utils.ps1` | Install log and lock, retries, disk-space check, and `Invoke-InstallNative`, which runs native tools without Windows PowerShell 5.1 turning their stderr output into a fatal error |
+| `scripts/install-utils.ps1` | Install log and lock, retries, disk-space check, PyTorch build selection, and `Invoke-InstallNative`, which runs native tools without Windows PowerShell 5.1 turning their stderr output into a fatal error |
 | `scripts/install-utils.sh` | The same helpers for `run.sh` and `run.command` |
 | `scripts/test-launcher-helpers.ps1` | Checks the PowerShell helpers under the Windows PowerShell 5.1 that `run.bat` starts |
 
@@ -18,6 +18,15 @@ repository to an ordinary directory or resolve the incomplete environment
 manually if that diagnostic appears. The PowerShell helper checks use a small
 scratch directory outside the Windows user Temp folder; set
 `LAUNCHER_TEST_SCRATCH_ROOT` to choose its parent.
+
+## PyTorch builds
+
+A project that runs PyTorch declares one uv dependency group per CUDA build,
+each taking `torch` from the matching PyTorch index, so every version is in
+`uv.lock` and an unavailable combination cannot be locked. `Get-CudaGroup`
+(PowerShell) and `install_cuda_group` (shell) return the newest of those groups
+the NVIDIA driver supports. The launcher passes it to `uv sync --group`. No
+CUDA or PyTorch version belongs in a launcher.
 
 ## Use
 

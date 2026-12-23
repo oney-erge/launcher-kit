@@ -24,6 +24,8 @@ Assert-That ($clean.ExitCode -eq 0) "a successful command returns exit code 0"
 $quiet = Invoke-NativeQuiet "cmd.exe" @("/c", "echo engine not running 1>&2 & exit 1")
 Assert-That ($LASTEXITCODE -eq 1) "a quiet probe keeps the exit code (got $LASTEXITCODE)"
 Assert-That ($quiet.Count -eq 0) "a quiet probe drops stderr"
+$bare = Invoke-NativeQuiet "hostname.exe"
+Assert-That (($bare -join "").Length -gt 0) "a quiet probe works without arguments"
 $listed = Invoke-NativeQuiet "cmd.exe" @("/c", "echo id-123 & exit 0")
 Assert-That (($listed -join " ") -match "id-123") "a quiet probe returns stdout"
 Assert-That ($ErrorActionPreference -eq "Stop") "the caller's ErrorActionPreference is restored after a probe"
@@ -43,6 +45,30 @@ New-Item -ItemType Directory -Path $scratch | Out-Null
 $links = @()
 try {
   Initialize-Install -RepositoryRoot $scratch -ProductName "helper test"
+
+  # Both spellings of the driver's CUDA version are read; output without one means no usable GPU.
+  Assert-That ((ConvertFrom-NvidiaSmi "| Driver Version: 595.10   CUDA Version: 13.2     |") -eq "13.2") "the older nvidia-smi header is read"
+  Assert-That ((ConvertFrom-NvidiaSmi "| KMD Version: 621.01   CUDA UMD Version: 13.5     |") -eq "13.5") "the newer nvidia-smi header is read"
+  Assert-That ($null -eq (ConvertFrom-NvidiaSmi "NVIDIA-SMI has failed")) "a failed nvidia-smi selects no CUDA build"
+
+  # The PyTorch build follows the driver and the groups the project declares, never a version in a script.
+  Set-Content -LiteralPath (Join-Path $scratch "pyproject.toml") -Value @(
+    "[dependency-groups]", 'dev = ["pytest"]', 'cu130 = ["torch"]', 'cu126 = ["torch"]', "[tool.uv.sources]", 'torch = [{ index = "pytorch-cu132", group = "cu132" }]')
+  foreach ($case in @(@("13.2", "cu130"), @("13.0", "cu130"), @("12.9", "cu126"), @("12.6", "cu126"), @("12.4", $null), @("", $null))) {
+    $group = Get-CudaGroup $scratch $case[0]
+    Assert-That ($group -eq $case[1]) "driver CUDA '$($case[0])' selects '$($case[1])' (got '$group')"
+  }
+
+  # A lock that fails after its file was opened is released, so the next attempt does not wait on itself.
+  $realLog = ${function:Add-InstallLog}
+  function Add-InstallLog { param([string]$Message) throw "log unavailable" }
+  $failed = $false
+  try { Enter-InstallLock -TimeoutSeconds 2 } catch { $failed = $_.Exception.Message -match "log unavailable" }
+  Set-Item function:Add-InstallLog $realLog
+  Assert-That $failed "a lock failure reports its own cause"
+  Enter-InstallLock -TimeoutSeconds 2
+  Exit-InstallLock
+  Assert-That $true "the lock can be taken again after a failure"
 
   New-Item -ItemType Directory -Path (Join-Path $scratch ".venv\Lib") -Force | Out-Null
   Remove-IncompleteVenv $scratch
