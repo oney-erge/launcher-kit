@@ -34,4 +34,5 @@ jobs:
         with:
           persist-credentials: false
       - run: bash -n template/scripts/install-utils.sh
-      - run: pipx run --spec shellcheck-py==0.11.0.1 shellcheck template/scripts/install-utils.sh
+      - run: bash tests/test-install-utils.sh
+      - run: pipx run --spec shellcheck-py==0.11.0.1 shellcheck -x template/scripts/install-utils.sh tests/test-install-utils.sh

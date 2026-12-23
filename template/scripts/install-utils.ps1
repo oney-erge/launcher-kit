@@ -26,15 +26,22 @@ function Enter-InstallLock {
   while ([DateTime]::UtcNow -lt $deadline) {
     try {
       $stream = [IO.File]::Open($path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+      Start-Sleep -Milliseconds 250
+      continue
+    }
+    # The lock file is open from here on, so any failure must release it instead of waiting on itself.
+    try {
       $stream.SetLength(0)
       $bytes = [Text.Encoding]::UTF8.GetBytes("pid=$PID`nstarted=$([DateTimeOffset]::Now.ToString('o'))`n")
       $stream.Write($bytes, 0, $bytes.Length)
       $stream.Flush()
-      $script:InstallLock = $stream
       Add-InstallLog "lock acquired"
+      $script:InstallLock = $stream
       return
-    } catch [IO.IOException] {
-      Start-Sleep -Milliseconds 250
+    } catch {
+      $stream.Dispose()
+      throw
     }
   }
   throw "Another $script:InstallProduct installation is still running. Wait for it to finish, then retry. Lock: $path"
@@ -161,6 +168,40 @@ function Invoke-NativeQuiet {
   } finally {
     $ErrorActionPreference = $previous
   }
+}
+
+# The CUDA version the NVIDIA driver supports, such as "13.2", or $null without a usable NVIDIA GPU.
+# Drivers print it as "CUDA Version: 13.2" and newer ones (seen on 621.01) as "CUDA UMD Version: 13.5".
+function ConvertFrom-NvidiaSmi {
+  param([string]$Text)
+  if ($Text -match 'CUDA (?:UMD )?Version\s*:\s*([0-9]+\.[0-9]+)') { return $Matches[1] }
+  return $null
+}
+function Get-DriverCudaVersion {
+  if (-not (Get-Command nvidia-smi -ErrorAction SilentlyContinue)) { return $null }
+  return ConvertFrom-NvidiaSmi ((Invoke-NativeQuiet "nvidia-smi") -join "`n")
+}
+
+# Names the PyTorch build to install. A project that uses PyTorch declares one uv dependency group per CUDA
+# build in pyproject.toml ([dependency-groups] cu126, cu130, ...), each taking torch from that PyTorch index,
+# so the versions are locked in uv.lock. This returns the newest of those groups the driver supports, for
+# "uv sync --group <name>", or $null (use the default build) with no NVIDIA GPU or an older driver.
+# No CUDA or PyTorch version belongs in a launcher: to support another one, add its group to pyproject.toml.
+function Get-CudaGroup {
+  param([string]$RepositoryRoot, [string]$DriverVersion = (Get-DriverCudaVersion))
+  if (-not $DriverVersion) { return $null }
+  $driver = [version]$DriverVersion
+  $best = $null
+  $bestVersion = $null
+  $project = [IO.File]::ReadAllText((Join-Path $RepositoryRoot "pyproject.toml"))
+  foreach ($match in [regex]::Matches($project, '(?m)^cu([0-9]+)([0-9])\s*=')) {
+    $candidate = [version]("{0}.{1}" -f $match.Groups[1].Value, $match.Groups[2].Value)
+    if ($candidate -le $driver -and ($null -eq $bestVersion -or $candidate -gt $bestVersion)) {
+      $best = "cu" + $match.Groups[1].Value + $match.Groups[2].Value
+      $bestVersion = $candidate
+    }
+  }
+  return $best
 }
 
 function Save-InstallDownload {
